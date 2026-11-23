@@ -88,6 +88,7 @@ class AnswerTests(unittest.TestCase):
 
         response = game.submit_answer("u1", "NET001", "B")
         self.assertTrue(response["accepted"])
+        game._close(123.0)  # scoring is finalised when the question closes
         self.assertEqual(game.scores["u1"], 100)
 
     def test_wrong_answer_scores_zero(self):
@@ -115,6 +116,7 @@ class AnswerTests(unittest.TestCase):
 
         self.assertFalse(second["accepted"])
         self.assertEqual(second["code"], "DUPLICATE_ANSWER")
+        game._close(123.0)
         self.assertEqual(game.scores["u1"], 100)
 
     def test_second_answer_with_different_choice_is_still_rejected(self):

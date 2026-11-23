@@ -1,8 +1,8 @@
 """Quiz engine for one room: question flow, deadlines, scoring, leaderboard.
 
-This module owns no sockets and no locks. The server holds the room lock,
-calls the methods below, then drains the outbox and sends the events after
-the lock is released. That keeps blocking sends out of the critical section.
+This module owns no sockets and no locks. The server's single state-owning
+thread calls these methods between network operations and then delivers the
+events they return. Never block in a method called from that thread.
 """
 
 from __future__ import annotations
@@ -38,23 +38,14 @@ def build_leaderboard(players, scores, response_time):
 
 
 class QuizGame:
-    """One quiz running inside one room.
-
-    Lifecycle: start() -> QUESTION_EVENT ... QUESTION_RESULT_EVENT ... -> QUIZ_FINISHED_EVENT.
-
-    Immediate close: as soon as every active player has answered, the question
-    closes without waiting for the deadline.
-    Boundary rule: an answer is accepted only while now < deadline. An answer
-    arriving at exactly the deadline is late.
-    """
+    """One quiz running inside one room."""
 
     def __init__(self, room_id, quiz, players, clock=time.monotonic):
         self.room_id = room_id
         self.quiz = quiz
         self.clock = clock
 
-        # Snapshot the roster. Accept either the original user_id -> name
-        # mapping or member 2's iterable of Session objects.
+        # Snapshot the roster from either a dict or an iterable of Session objects.
         if hasattr(players, "items"):
             self.players = dict(players)
         else:
@@ -77,20 +68,13 @@ class QuizGame:
         self._answers = {}
         self._awarded = {}
 
-    # ---------------------------------------------------------------- events
-
     def _emit(self, kind, payload):
-        # Events are kept protocol-ready: the server only needs to turn
-        # ``kind`` into MessageType and add the event envelope/event_id.
+        """Queue a public event for the whole room."""
         event_payload = {"room_id": self.room_id, **payload}
         self.outbox.append({"kind": kind, "payload": event_payload})
 
     def _emit_to(self, kind, recipient_user_id, payload):
-        """Queue an event whose payload is private to one user.
-
-        The application integration layer resolves recipient_user_id to the
-        member-2 session/connection and then constructs the protocol event.
-        """
+        """Queue an event whose payload is private to one user."""
         event_payload = {"room_id": self.room_id, **payload}
         self.outbox.append(
             {
@@ -105,9 +89,8 @@ class QuizGame:
         events, self.outbox = self.outbox, []
         return events
 
-    # ---------------------------------------------------------------- lifecycle
-
     def start(self):
+        """Start the quiz and open the first question."""
         if self.index >= 0:
             raise RuntimeError("quiz already started")
         self._emit(
@@ -137,7 +120,7 @@ class QuizGame:
         self.opened_at = self.clock()
         self.deadline = self.opened_at + float(question["time_limit"])
 
-        # The answer stays server-side until this question closes.
+        # The correct answer stays server-side until this question closes.
         self._emit(
             "QUESTION_EVENT",
             {
@@ -167,13 +150,8 @@ class QuizGame:
             },
         )
 
-    # ---------------------------------------------------------------- answering
-
     def submit_answer(self, user_id, question_id, choice, now=None):
-        """Record at most one answer per player per question.
-
-        Returns an ANSWER_RESPONSE-style dict. Never raises on bad input.
-        """
+        """Record at most one answer per player per question."""
         now = self.clock() if now is None else now
 
         if self.finished:
@@ -194,25 +172,36 @@ class QuizGame:
 
         choice = choice.upper()
         self._answers[user_id] = (choice, now)
-
-        if choice == self.current_question["answer"]:
-            points = int(self.current_question["points"])
-            self.scores[user_id] = self.scores.get(user_id, 0) + points
-            self._awarded[user_id] = points
-            self.response_time[user_id] = self.response_time.get(user_id, 0.0) + (now - self.opened_at)
+        # Scoring is deferred to _close() so /score cannot reveal which
+        # players answered correctly while the question is still open.
 
         accepted = {"accepted": True, "code": None, "question_id": question_id, "choice": choice}
 
-        if len(self._answers) >= len(self.active):
+        if self._all_active_answered():
             self._close(now)
 
         return accepted
+
+    def _all_active_answered(self):
+        """True when every player still in the room has answered."""
+        return all(user_id in self._answers for user_id in self.active)
 
     def _close(self, now):
         if self.closed:
             return
         self.closed = True
         question = self.current_question
+
+        # Apply this question's points only now that it is closed. Departed
+        # players' answers still count for the final ranking, matching the
+        # documented "score is kept" rule.
+        for user_id, (choice, answered_at) in self._answers.items():
+            if choice == question["answer"]:
+                points = int(question["points"])
+                self.scores[user_id] = self.scores.get(user_id, 0) + points
+                self._awarded[user_id] = points
+                self.response_time[user_id] = self.response_time.get(user_id, 0.0) + (
+                    answered_at - self.opened_at)
 
         leaderboard = self.leaderboard()
         for user_id in sorted(self.active):
@@ -234,16 +223,14 @@ class QuizGame:
         self.deadline = None
         self._open_next()
 
-    # ---------------------------------------------------------------- scheduling
-
     def next_deadline(self):
-        """The absolute monotonic time the scheduler should wake up for, or None."""
+        """Return the earliest monotonic deadline, or None if no question is open."""
         if self.finished or self.closed:
             return None
         return self.deadline
 
     def tick(self, now=None):
-        """Close the open question if its deadline has passed. Returns True if it closed."""
+        """Close the current question if its deadline has passed."""
         now = self.clock() if now is None else now
         if self.finished or self.closed or self.deadline is None:
             return False
@@ -252,10 +239,8 @@ class QuizGame:
             return True
         return False
 
-    # ---------------------------------------------------------------- membership
-
     def remove_player(self, user_id, now=None):
-        """Called when a player disconnects. Their score is kept for the final ranking."""
+        """Remove a disconnected player; their score is kept for the final ranking."""
         if user_id not in self.players or user_id not in self.active:
             return
         self.active.discard(user_id)
@@ -264,10 +249,8 @@ class QuizGame:
         if not self.active:
             self._finish("all_players_left")
             return
-        if not self.closed and len(self._answers) >= len(self.active):
+        if not self.closed and self._all_active_answered():
             self._close(self.clock() if now is None else now)
-
-    # ---------------------------------------------------------------- views
 
     def leaderboard(self):
         return build_leaderboard(self.players, self.scores, self.response_time)

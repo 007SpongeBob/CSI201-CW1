@@ -72,6 +72,12 @@ class NetworkServer:
             self.selector.unregister(peer.sock)
         except (KeyError, ValueError):
             pass
+        try:
+            # A half-close delivers a FIN so the client observes a clean EOF
+            # instead of a reset, including on Ctrl+C shutdown.
+            peer.sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
         peer.sock.close()
         try:
             deliveries = self.application.on_disconnect(peer.connection_id, time.monotonic())
@@ -138,7 +144,10 @@ class NetworkServer:
         for _ in range(16):
             try:
                 sock, _ = self.listener.accept()
-            except BlockingIOError:
+            except OSError:
+                # BlockingIOError: no pending connection. ConnectionAbortedError:
+                # a client aborted before accept. EMFILE and friends: transient
+                # resource exhaustion. None of these may kill the server.
                 return
             if len(self.peers) >= MAX_CONNECTIONS:
                 sock.close()
@@ -148,7 +157,11 @@ class NetworkServer:
             peer = Peer(self._next_id, sock)
             self._next_id += 1
             self.peers[peer.connection_id] = peer
-            self.selector.register(sock, selectors.EVENT_READ, peer)
+            try:
+                self.selector.register(sock, selectors.EVENT_READ, peer)
+            except OSError:
+                self.peers.pop(peer.connection_id, None)
+                sock.close()
 
     def _read(self, peer):
         try:
@@ -199,9 +212,6 @@ class NetworkServer:
             for _ in range(8):
                 if (self._stop or peer.connection_id not in self.peers
                         or peer.close_since is not None or not peer.pending):
-                    break
-                self._tick()
-                if peer.connection_id not in self.peers or peer.close_since is not None:
                     break
                 msg = peer.pending.popleft()
                 try:
@@ -298,9 +308,8 @@ def main(argv=None):
         return 1
     previous = signal.signal(signal.SIGINT, lambda *_: server.request_stop())
     try:
-        if args.application == "application:create_application":
-            print("CORE_ONLY: room/quiz modules are not integrated", file=sys.stderr)
-        server.serve_forever(lambda address: print("SERVER_READY", flush=True))
+        server.serve_forever(
+            lambda address: print("SERVER_READY", *address, flush=True))
         return 0
     except Exception as exc:
         LOG.error("server stopped: %s", type(exc).__name__)

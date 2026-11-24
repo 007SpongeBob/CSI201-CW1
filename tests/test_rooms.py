@@ -8,8 +8,10 @@ import unittest
 
 import protocol
 from protocol import ErrorCode, MessageType
+from protocol import RequestError as RoomRequestError
 from rooms import RoomManager, RoomState
-from sessions import RequestError, SessionManager
+from sessions import RequestError as SessionRequestError
+from sessions import SessionManager
 
 
 class RoomTests(unittest.TestCase):
@@ -29,8 +31,8 @@ class RoomTests(unittest.TestCase):
     def login(self, index):
         return self.sessions.login(f"connection-{index}", f"user-{index}", f"Player {index}")
 
-    def assert_error(self, code, operation, *args):
-        with self.assertRaises(RequestError) as caught:
+    def assert_error(self, code, operation, *args, error_type=RoomRequestError):
+        with self.assertRaises(error_type) as caught:
             operation(*args)
         self.assertEqual(caught.exception.code, code)
 
@@ -82,7 +84,8 @@ class RoomTests(unittest.TestCase):
 
     def test_unknown_session_cannot_create_room(self):
         self.assert_error(
-            ErrorCode.INVALID_SESSION, self.rooms.create_room, "missing", "quiz-a"
+            ErrorCode.INVALID_SESSION, self.rooms.create_room, "missing", "quiz-a",
+            error_type=SessionRequestError,
         )
 
     def test_member_cannot_create_or_join_another_room(self):
@@ -277,7 +280,8 @@ class RoomTests(unittest.TestCase):
         replacement = self.sessions.login("new-connection", self.host.user_id, self.host.display_name)
         self.assertNotEqual(replacement.session_id, self.host.session_id)
         self.assert_error(
-            ErrorCode.INVALID_SESSION, self.rooms.join_room, self.host.session_id, room_id
+            ErrorCode.INVALID_SESSION, self.rooms.join_room, self.host.session_id, room_id,
+            error_type=SessionRequestError,
         )
         self.assertIsNone(self.rooms.disconnect(self.host.connection_key))
         self.assertEqual(self.sessions.get(replacement.session_id), replacement)
@@ -289,8 +293,13 @@ class RoomTests(unittest.TestCase):
 
     def test_direct_session_removal_and_clear_cannot_strand_members(self):
         self.pair_room()
-        self.assert_error(ErrorCode.INVALID_REQUEST, self.sessions.remove, self.host.session_id)
-        self.assert_error(ErrorCode.INVALID_REQUEST, self.sessions.clear)
+        self.assert_error(
+            ErrorCode.INVALID_REQUEST, self.sessions.remove, self.host.session_id,
+            error_type=SessionRequestError,
+        )
+        self.assert_error(
+            ErrorCode.INVALID_REQUEST, self.sessions.clear, error_type=SessionRequestError
+        )
         self.assert_membership_consistent()
 
     def test_finish_is_idempotent_and_members_can_leave_finished_room(self):
@@ -375,10 +384,10 @@ class RoomTests(unittest.TestCase):
         self.assertEqual(len(ids), len(set(ids)))
 
     def test_business_errors_fit_protocol_error_response(self):
-        try:
+        with self.assertRaises(RoomRequestError) as caught:
             self.rooms.join_room(self.host.session_id, "missing")
-        except RequestError as exc:
-            response = protocol.error("req-1", self.host.session_id, exc.code, exc.message)
+        exc = caught.exception
+        response = protocol.error("req-1", self.host.session_id, exc.code, exc.message)
         self.assertTrue(protocol.is_error(response))
         self.assertEqual(response["payload"]["code"], "ROOM_NOT_FOUND")
         self.assertEqual(response["request_id"], "req-1")
@@ -440,7 +449,7 @@ class RoomTests(unittest.TestCase):
             barrier.wait(timeout=5)
             try:
                 return self.rooms.join_room(player.session_id, room_id)
-            except RequestError as exc:
+            except RoomRequestError as exc:
                 return exc.code
 
         with ThreadPoolExecutor(max_workers=len(contenders)) as executor:
@@ -457,7 +466,7 @@ class RoomTests(unittest.TestCase):
             barrier.wait(timeout=5)
             try:
                 return self.rooms.start_quiz(self.host.session_id)
-            except RequestError as exc:
+            except RoomRequestError as exc:
                 return exc.code
 
         with ThreadPoolExecutor(max_workers=2) as executor:
@@ -474,7 +483,7 @@ class RoomTests(unittest.TestCase):
             barrier.wait(timeout=5)
             try:
                 return self.rooms.start_quiz(self.host.session_id)
-            except RequestError as exc:
+            except RoomRequestError as exc:
                 return exc.code
 
         def disconnect():

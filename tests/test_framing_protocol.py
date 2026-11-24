@@ -1,4 +1,3 @@
-import json
 import socket
 import struct
 import threading
@@ -7,6 +6,8 @@ import unittest
 from framing import (FrameDecoder, FramingError, MAX_FRAME_BYTES,
                      encode_msg, recv_msg, send_msg)
 import protocol as p
+from application import CoreApplication
+from tests.helpers import bank_fixture
 
 
 class FramingTests(unittest.TestCase):
@@ -99,18 +100,40 @@ class ProtocolTests(unittest.TestCase):
             msg[field] = value
             with self.subTest(field=field, value=value), self.assertRaises(p.RequestError):
                 p.validate_request(msg)
-        for field in ("version", "type", "request_id", "session_id", "payload"):
+        for field in ("version", "type", "request_id", "payload"):
             msg = self.login()
             del msg[field]
             with self.subTest(missing=field), self.assertRaises(p.RequestError):
                 p.validate_request(msg)
+        # A missing session_id is legal at validation time; the server's
+        # authentication layer rejects it as INVALID_SESSION.
+        msg = self.login()
+        del msg["session_id"]
+        self.assertEqual(p.validate_request(msg), p.MessageType.LOGIN_REQUEST)
 
     def test_payload_checks_and_safe_helpers(self):
-        for msg in (p.request(p.MessageType.READY_REQUEST, "r", ready=1),
-                    p.request(p.MessageType.ANSWER_REQUEST, "r", question_id="q", choice=[]),
-                    p.request(p.MessageType.LOGIN_REQUEST, "r", user_id="u", display_name="\n")):
-            with self.assertRaises(p.RequestError):
-                p.validate_request(msg)
+        app = CoreApplication(bank_fixture())
+        login = p.request(p.MessageType.LOGIN_REQUEST, "login", user_id="u",
+                          display_name="Name")
+        sid = app.on_request(1, login, 0.0)[0].message["session_id"]
+
+        # A display name that strips to empty is rejected by the session layer.
+        bad_name = p.request(p.MessageType.LOGIN_REQUEST, "login2", user_id="u2",
+                             display_name="\n")
+        with self.assertRaises(p.RequestError):
+            app.on_request(2, bad_name, 0.0)
+
+        # ready must be a real JSON boolean (rooms layer).
+        with self.assertRaises(p.RequestError):
+            app.on_request(1, p.request(p.MessageType.READY_REQUEST, "ready",
+                                        sid, ready=1), 0.0)
+
+        # An answer outside an active quiz is rejected before dispatch;
+        # choice validity itself is covered by the game unit tests.
+        with self.assertRaises(p.RequestError):
+            app.on_request(1, p.request(p.MessageType.ANSWER_REQUEST, "ans",
+                                        sid, question_id="q", choice=[]), 0.0)
+
         for msg in (None, [], {}, {"payload": []}):
             self.assertEqual(p.payload_of(msg), {})
             self.assertFalse(p.is_client_request(msg))

@@ -1,17 +1,10 @@
-"""Member 2's connection-bound user sessions, using Python 3.12's standard library.
+"""User session management for a multiplayer quiz game.
 
-The server creates one SessionManager and passes it to RoomManager. Pass a
-distinct connection key (for example the accepted socket) to login(). Before
-dispatching a logged-in request, call authenticate(connection_key, session_id).
-The key is an opaque routing identifier. This module performs no socket I/O.
+Handles user login, session authentication, identity validation,
+and session cleanup.
 
-User IDs and display names are stripped of surrounding whitespace and are
-case-sensitive. Both are unique among active sessions. User IDs allow 1-64
-printable characters and display names allow 1-100 printable characters.
-
-Session values are immutable snapshots. Obtain a fresh value with get() after
-a room operation. RoomManager owns membership changes and coordinates logout,
-disconnect and shutdown. Its operations share this manager's reentrant lock.
+User IDs and display names must be unique among active sessions.
+Sessions are immutable and managed using a reentrant lock.
 """
 
 from __future__ import annotations

@@ -33,11 +33,6 @@ Events:
 Events carry no request_id and no session_id: they are not responses,
 and the receiving connection identifies the session.
 
-Message types and error codes are StrEnum members internally. On the wire
-they are plain strings (`msg_type.value`, `code.value`), so the JSON format
-is unchanged. Field names (`FIELD_*`) remain plain strings because they are
-JSON keys used directly by both client and server.
-
 This module only defines constants, enums and message-construction helpers.
 It performs no I/O and imports no networking modules.
 """
@@ -74,6 +69,7 @@ FIELD_DISPLAY_NAME = "display_name"
 # Quiz metadata
 FIELD_QUIZ_ID = "quiz_id"
 FIELD_TITLE = "title"
+FIELD_DESCRIPTION = "description"
 FIELD_QUESTION_COUNT = "question_count"
 FIELD_TOTAL_QUESTIONS = "total_questions"
 
@@ -148,7 +144,7 @@ class MessageType(StrEnum):
     QUIZ_FINISHED_EVENT = "QUIZ_FINISHED_EVENT"
 
 # ---------------------------------------------------------------------------
-# Message categories (ERROR_RESPONSE is separate, not a successful response)
+# Message categories
 # ---------------------------------------------------------------------------
 
 CLIENT_REQUESTS = frozenset({
@@ -213,10 +209,21 @@ class ErrorCode(StrEnum):
     DUPLICATE_ANSWER = "DUPLICATE_ANSWER"
     INVALID_ANSWER = "INVALID_ANSWER"
     INVALID_REQUEST = "INVALID_REQUEST"
+    INTERNAL_ERROR = "INTERNAL_ERROR"
 
-# ERROR_CODES is provided for documentation and for tests that iterate over
-# every defined error code. error() validates with isinstance(code, ErrorCode).
 ERROR_CODES = frozenset(ErrorCode)
+
+# ---------------------------------------------------------------------------
+# Business exception
+# ---------------------------------------------------------------------------
+
+class RequestError(Exception):
+    """A rejected business operation, convertible to an ERROR_RESPONSE."""
+
+    def __init__(self, code: ErrorCode, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
 
 # ---------------------------------------------------------------------------
 # Internal helpers
@@ -241,12 +248,7 @@ def request(
     session_id: str | None = None,
     **payload,
 ) -> dict:
-    """
-    Build a client -> server request.
-
-    session_id is None before login; after LOGIN_RESPONSE the client
-    must include the assigned session_id in every request.
-    """
+    """Build a client -> server request."""
     _require_member(msg_type, CLIENT_REQUESTS, "client request type")
     return {
         FIELD_VERSION: PROTOCOL_VERSION,
@@ -263,12 +265,7 @@ def response(
     session_id: str,
     **payload,
 ) -> dict:
-    """
-    Build a server -> client direct response to a client request.
-
-    session_id is required because response() is used only after a session
-    exists. Failures before login use error() with session_id=None.
-    """
+    """Build a server -> client direct response."""
     _require_member(msg_type, SERVER_RESPONSES, "server response type")
     return {
         FIELD_VERSION: PROTOCOL_VERSION,
@@ -280,14 +277,7 @@ def response(
 
 
 def event(msg_type: MessageType, event_id: str, **payload) -> dict:
-    """
-    Build a server -> client asynchronous event.
-
-    Events are not responses: they carry no request_id and no session_id.
-    The receiving connection identifies the session. event_id is generated
-    by server.py and passed in; protocol.py only places it
-    in the envelope. Room-scoped events include room_id in the payload.
-    """
+    """Build a server -> client asynchronous event."""
     _require_member(msg_type, SERVER_EVENTS, "server event type")
     return {
         FIELD_VERSION: PROTOCOL_VERSION,
@@ -303,12 +293,7 @@ def error(
     code: ErrorCode,
     message: str,
 ) -> dict:
-    """
-    Build an ERROR_RESPONSE.
-
-    request_id may be None if the incoming message could not be parsed
-    far enough to read a request_id. session_id is None before login.
-    """
+    """Build an ERROR_RESPONSE."""
     if not isinstance(code, ErrorCode):
         raise ValueError(f"code must be an ErrorCode, got {type(code).__name__}")
     return {
@@ -352,5 +337,35 @@ def is_error(msg: dict) -> bool:
 
 def payload_of(msg: dict) -> dict:
     """Return the payload object, or an empty dict if missing/malformed."""
+    if not isinstance(msg, dict):
+        return {}
     payload = msg.get(FIELD_PAYLOAD)
     return payload if isinstance(payload, dict) else {}
+
+# ---------------------------------------------------------------------------
+# Request validation (used by server.py before dispatch)
+# ---------------------------------------------------------------------------
+
+def validate_request(msg: dict):
+    """Validate a client request envelope. Raise RequestError if invalid.
+
+    Return the parsed MessageType on success (None-valued return before;
+    callers may ignore the value)."""
+    if not isinstance(msg, dict):
+        raise RequestError(ErrorCode.INVALID_MESSAGE, "Message must be a JSON object.")
+    version = msg.get(FIELD_VERSION)
+    if isinstance(version, bool) or not isinstance(version, int) \
+            or version != PROTOCOL_VERSION:
+        raise RequestError(ErrorCode.INVALID_MESSAGE, "Unsupported protocol version.")
+    msg_type = msg.get(FIELD_TYPE)
+    if not isinstance(msg_type, str) or msg_type not in _CLIENT_REQUEST_VALUES:
+        raise RequestError(ErrorCode.INVALID_MESSAGE, "Unknown or invalid message type.")
+    rid = msg.get(FIELD_REQUEST_ID)
+    if not isinstance(rid, str) or not rid:
+        raise RequestError(ErrorCode.INVALID_MESSAGE, "Invalid request_id.")
+    sid = msg.get(FIELD_SESSION_ID)
+    if sid is not None and not isinstance(sid, str):
+        raise RequestError(ErrorCode.INVALID_MESSAGE, "Invalid session_id.")
+    if not isinstance(msg.get(FIELD_PAYLOAD), dict):
+        raise RequestError(ErrorCode.INVALID_MESSAGE, "payload must be an object.")
+    return MessageType(msg_type)

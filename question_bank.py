@@ -1,6 +1,6 @@
 # question_bank.py
 """
-Question-bank loading and validation.
+Question-bank loading and validation for CSI201 Coursework I.
 
 Python 3.12 standard-library only.
 The server must call load_question_bank() before opening its listening socket.

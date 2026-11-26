@@ -1,20 +1,56 @@
-"""Room management for a multiplayer quiz game.
+"""Room lifecycle and integration interfaces.
 
-Manages room creation, joining, readiness, host transfer,
-player departures, and room lifecycle (LOBBY, RUNNING, FINISHED).
+Construction
+------------
+    sessions = SessionManager()
+    rooms = RoomManager(sessions, validated_quiz_ids, server.new_event_id)
 
-Game rules:
-- One active room per session, with 2–10 players by default.
-- Only the host can start when all players are ready.
-- Host ownership transfers to the earliest remaining player.
-- Empty rooms are automatically deleted.
+The question-bank owner supplies validated quiz IDs. RoomManager stores public
+IDs and player identities. Game code owns question content, answers and scores.
+All mutable session and room state uses sessions.lock. Network sends happen
+after an operation returns. Public views are detached JSON-compatible copies.
 
-Integration:
-- SessionManager handles sessions and shared locking.
-- RoomUpdate provides room data, events, and game notifications.
-- The server handles authentication, validation, and event delivery.
-- The game module handles questions, answers, and scores.
-- Network I/O occurs outside the shared lock.
+Chosen game rules
+-----------------
+One active room per session. Default capacity is 10 and minimum start size is
+2, configurable at construction. New members start unready. Existing members'
+readiness is preserved on joins and departures. Every member, including the
+host, must be ready, and only the host can start. Join and ready changes are
+allowed in LOBBY. A departing host passes ownership to the earliest remaining
+member, including during play. A running room continues with remaining players.
+The final departure deletes a room. FINISHED rooms retain members until they
+leave, and participants may create another room after leaving.
+
+Server integration
+-------------------
+Authenticate requests with sessions.authenticate(connection_key, session_id),
+then map CREATE/JOIN/PLAYER_LIST/READY/START/LEAVE requests to the methods below.
+Construct direct responses with protocol.response() and the incoming request
+ID. READY succeeds through the returned PLAYER_STATUS_EVENT. Convert a
+RequestError with protocol.error(request_id, session_id, exc.code, exc.message).
+Readiness payloads must pass their actual value to set_ready(), without bool()
+coercion. Required-field and envelope validation stays with the server.
+
+RoomUpdate.events contains complete protocol messages and recipient session
+IDs. Resolve each still-active recipient with sessions.get() and queue its
+message on that connection. Send the request's direct response first. This
+applies to join/start/leave/logout so clients observe a consistent sequence.
+The server supplies event IDs and serializes delivery for each connection.
+
+Game integration
+----------------
+start_quiz() atomically checks readiness and enters RUNNING. Pass its returned
+GameStart to the game module. That module creates QUIZ_STARTED_EVENT, questions
+and results. It calls get_participants() for current membership and finish_quiz()
+after scoring the final question. Deliver every PlayerDeparture to game code,
+which reconciles active answers/timers and releases game state on room_deleted.
+Use close_room() to clean up if game initialization fails. Shutdown returns
+room-close events and clears both room and session state.
+
+The server coordinator must dispatch operations, returned game notifications
+and outbound messages in order. A multi-threaded server can hold sessions.lock
+while applying game changes and enqueueing messages, then release it before
+socket I/O. This keeps disconnect/start notifications in transition order.
 """
 
 from __future__ import annotations

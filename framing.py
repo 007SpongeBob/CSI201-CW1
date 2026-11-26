@@ -38,6 +38,24 @@ class FramingError(Exception):
     """
 
 
+def _reject_constant(name: str):
+    # RFC 8259 has no NaN/Infinity literals; reject them instead of
+    # letting json.loads accept the Python extensions.
+    raise ValueError(f"invalid JSON constant: {name}")
+
+
+def _dump(obj: dict) -> bytes:
+    """JSON-serialise a dict strictly (RFC 8259) and return its UTF-8 bytes."""
+    try:
+        text = json.dumps(obj, ensure_ascii=False, separators=(",", ":"),
+                          allow_nan=False)
+        return text.encode("utf-8")
+    except (TypeError, ValueError, UnicodeEncodeError) as exc:
+        # TypeError: unserialisable values; ValueError: NaN/Infinity or
+        # circular references; UnicodeEncodeError: lone surrogates.
+        raise FramingError(f"outgoing message is not serialisable: {exc}") from exc
+
+
 def send_msg(sock, obj: dict) -> None:
     """
     Serialize *obj* as UTF-8 JSON and send it with a 4-byte length prefix.
@@ -48,9 +66,7 @@ def send_msg(sock, obj: dict) -> None:
     if not isinstance(obj, dict):
         raise FramingError("outgoing message must be a dict")
 
-    body = json.dumps(
-        obj, ensure_ascii=False, separators=(",", ":")
-    ).encode("utf-8")
+    body = _dump(obj)
 
     if not (MIN_FRAME_BYTES <= len(body) <= MAX_FRAME_BYTES):
         raise FramingError(f"outgoing frame size out of range: {len(body)}")
@@ -109,13 +125,61 @@ def recv_msg(sock) -> dict:
         raise FramingError(f"frame is not valid UTF-8: {exc}") from exc
 
     try:
-        msg = json.loads(text)
+        msg = json.loads(text, parse_constant=_reject_constant)
     except json.JSONDecodeError as exc:
         raise FramingError(
             f"frame is not valid JSON: line {exc.lineno}, column {exc.colno}: {exc.msg}"
         ) from exc
+    except ValueError as exc:
+        raise FramingError(f"frame is not valid JSON: {exc}") from exc
+    except RecursionError as exc:
+        raise FramingError(f"frame is too deeply nested: {exc}") from exc
 
     if not isinstance(msg, dict):
         raise FramingError("frame payload must be a JSON object")
 
     return msg
+
+
+class FrameDecoder:
+    """Non-blocking incremental frame decoder used by server.py's selectors loop."""
+    def __init__(self):
+        self._buffer = bytearray()
+        self.has_partial_frame = False
+
+    def feed(self, chunk: bytes) -> list[dict]:
+        self._buffer.extend(chunk)
+        messages = []
+        while True:
+            if len(self._buffer) < _HEADER.size:
+                break
+            (length,) = _HEADER.unpack(self._buffer[:_HEADER.size])
+            if not (MIN_FRAME_BYTES <= length <= MAX_FRAME_BYTES):
+                raise FramingError(f"invalid frame length: {length}")
+            total = _HEADER.size + length
+            if len(self._buffer) < total:
+                break
+            body = bytes(self._buffer[_HEADER.size:total])
+            del self._buffer[:total]
+            try:
+                msg = json.loads(body.decode("utf-8"), parse_constant=_reject_constant)
+            except (UnicodeDecodeError, ValueError, RecursionError) as exc:
+                # ValueError covers JSONDecodeError; RecursionError covers
+                # deeply nested documents. Both become a per-connection
+                # FramingError instead of escaping the server's event loop.
+                raise FramingError(f"invalid frame payload: {exc}") from exc
+            if not isinstance(msg, dict):
+                raise FramingError("frame payload must be a JSON object")
+            messages.append(msg)
+        self.has_partial_frame = len(self._buffer) > 0
+        return messages
+
+
+def encode_msg(obj: dict) -> bytes:
+    """Serialize a message with its 4-byte length prefix, for server.py's _emit."""
+    if not isinstance(obj, dict):
+        raise FramingError("outgoing message must be a dict")
+    body = _dump(obj)
+    if not (MIN_FRAME_BYTES <= len(body) <= MAX_FRAME_BYTES):
+        raise FramingError(f"outgoing frame size out of range: {len(body)}")
+    return _HEADER.pack(len(body)) + body

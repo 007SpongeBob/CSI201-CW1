@@ -1,0 +1,77 @@
+{
+  "schema_version": 1,
+  "quizzes": [
+    {
+      "quiz_id": "geography",
+      "title": "Geo Test",
+      "description": "Minimal fast bank for the automated end-to-end check (20-second questions).",
+      "questions": [
+        {
+          "question_id": "TQ001",
+          "text": "Q1 text?",
+          "options": {
+            "A": "a1",
+            "B": "b1",
+            "C": "c1",
+            "D": "d1"
+          },
+          "answer": "A",
+          "time_limit": 20,
+          "points": 10
+        },
+        {
+          "question_id": "TQ002",
+          "text": "Q2 text?",
+          "options": {
+            "A": "a2",
+            "B": "b2",
+            "C": "c2",
+            "D": "d2"
+          },
+          "answer": "B",
+          "time_limit": 20,
+          "points": 10
+        },
+        {
+          "question_id": "TQ003",
+          "text": "Q3 text?",
+          "options": {
+            "A": "a3",
+            "B": "b3",
+            "C": "c3",
+            "D": "d3"
+          },
+          "answer": "C",
+          "time_limit": 20,
+          "points": 10
+        },
+        {
+          "question_id": "TQ004",
+          "text": "Q4 text?",
+          "options": {
+            "A": "a4",
+            "B": "b4",
+            "C": "c4",
+            "D": "d4"
+          },
+          "answer": "D",
+          "time_limit": 20,
+          "points": 10
+        },
+        {
+          "question_id": "TQ005",
+          "text": "Q5 text?",
+          "options": {
+            "A": "a5",
+            "B": "b5",
+            "C": "c5",
+            "D": "d5"
+          },
+          "answer": "A",
+          "time_limit": 20,
+          "points": 10
+        }
+      ]
+    }
+  ]
+}

@@ -1,5 +1,4 @@
-"""Member 4 CLI client, Python 3.12 standard library and raw TCP sockets.
-
+"""
 The main thread owns all mutable session/question/request state and output.
 Two daemon readers post stdin lines and complete network messages to a bounded
 queue. They never mutate game state or print. Only the main thread sends.

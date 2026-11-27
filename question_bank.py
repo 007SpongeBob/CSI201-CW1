@@ -23,6 +23,9 @@ class QuestionBankError(ValueError):
 def _fail(where: str, message: str) -> None:
     raise QuestionBankError(f"{where}: {message}")
 
+def _reject_json_constant(token: str) -> None:
+    _fail("question bank", f"invalid JSON constant {token}")
+
 
 def _require_object(value: Any, where: str) -> dict:
     if not isinstance(value, dict):
@@ -214,7 +217,7 @@ def load_question_bank(path: str | Path) -> dict:
         ) from exc
 
     try:
-        data = json.loads(decoded)
+       data = json.loads(decoded, parse_constant=_reject_json_constant)
     except json.JSONDecodeError as exc:
         raise QuestionBankError(
             f"invalid JSON at line {exc.lineno}, column {exc.colno}: {exc.msg}"

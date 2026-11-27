@@ -23,6 +23,15 @@ class BankTests(unittest.TestCase):
         self.write(bank)
         self.assertEqual(load_question_bank(self.path), bank)
 
+    def test_rejects_non_json_constants_in_extra_fields(self):
+        for value in (float("nan"), float("inf"), float("-inf")):
+            with self.subTest(value=value):
+                bank = bank_fixture()
+                bank["future"] = value
+                self.write(bank)
+                with self.assertRaisesRegex(QuestionBankError, "invalid JSON constant"):
+                    load_question_bank(self.path)
+
     def test_invalid_files(self):
         for data in (b"", b"\xff", b"{", b"[]", b"null", b" " * (MAX_FILE_BYTES + 1)):
             self.path.write_bytes(data)

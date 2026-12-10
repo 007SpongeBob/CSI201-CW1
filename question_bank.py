@@ -23,6 +23,7 @@ class QuestionBankError(ValueError):
 def _fail(where: str, message: str) -> None:
     raise QuestionBankError(f"{where}: {message}")
 
+
 def _reject_json_constant(token: str) -> None:
     _fail("question bank", f"invalid JSON constant {token}")
 
